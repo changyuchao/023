@@ -13,9 +13,17 @@
 Test Greenplum using the topology
 """
 
+from collections import namedtuple
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from sqlalchemy.exc import OperationalError
+
+from metadata.generated.schema.entity.data.table import (
+    PartitionColumnDetails,
+    PartitionIntervalTypes,
+    TablePartition,
+)
 from metadata.generated.schema.metadataIngestion.workflow import (
     OpenMetadataWorkflowConfig,
 )
@@ -55,6 +63,10 @@ mock_greenplum_config = {
     },
 }
 
+PartitionRow = namedtuple(
+    "PartitionRow", ["schema", "table_name", "partition_strategy", "column_name"]
+)
+
 
 class greenplumUnitTest(TestCase):
     @patch(
@@ -76,3 +88,182 @@ class greenplumUnitTest(TestCase):
     def test_close_connection(self, engine, connection):
         connection.return_value = True
         self.greenplum_source.close()
+
+    def test_version_detection_v6(self):
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn.execute.return_value.scalar.return_value = (
+            "PostgreSQL 9.4.26 (Greenplum Database 6.25.3 build dev) on"
+            " x86_64-pc-linux-gnu compiled by gcc 6.4.0"
+        )
+        self.greenplum_source.engine = mock_engine
+
+        self.greenplum_source._greenplum_version = None
+        assert self.greenplum_source._get_greenplum_major_version() == 6
+        assert not self.greenplum_source._is_v7_or_later()
+
+    def test_version_detection_v7(self):
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn.execute.return_value.scalar.return_value = (
+            "PostgreSQL 12.12 (Greenplum Database 7.0.0 build dev) on"
+            " x86_64-pc-linux-gnu compiled by gcc 12.3.1"
+        )
+        self.greenplum_source.engine = mock_engine
+
+        self.greenplum_source._greenplum_version = None
+        assert self.greenplum_source._get_greenplum_major_version() == 7
+        assert self.greenplum_source._is_v7_or_later()
+
+    def test_version_detection_caches_result(self):
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn.execute.return_value.scalar.return_value = (
+            "PostgreSQL 12.12 (Greenplum Database 7.2.0 build dev) on"
+            " x86_64-pc-linux-gnu"
+        )
+        self.greenplum_source.engine = mock_engine
+
+        self.greenplum_source._greenplum_version = None
+        self.greenplum_source._get_greenplum_major_version()
+        self.greenplum_source._get_greenplum_major_version()
+        mock_engine.connect.assert_called_once()
+
+    def test_version_detection_defaults_to_7_on_error(self):
+        mock_engine = MagicMock()
+        mock_engine.connect.side_effect = OperationalError(
+            "SELECT version()", {}, Exception("connection error")
+        )
+        self.greenplum_source.engine = mock_engine
+
+        self.greenplum_source._greenplum_version = None
+        assert self.greenplum_source._get_greenplum_major_version() == 7
+
+    def test_version_detection_defaults_to_7_on_unparseable(self):
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn.execute.return_value.scalar.return_value = (
+            "PostgreSQL 14.0 on x86_64-pc-linux-gnu"
+        )
+        self.greenplum_source.engine = mock_engine
+
+        self.greenplum_source._greenplum_version = None
+        assert self.greenplum_source._get_greenplum_major_version() == 7
+
+    def test_partition_details_v7(self):
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+        mock_conn.execute.return_value.all.return_value = [
+            PartitionRow(
+                schema="public",
+                table_name="sales",
+                partition_strategy="range",
+                column_name="sale_date",
+            )
+        ]
+
+        self.greenplum_source.engine = mock_engine
+        self.greenplum_source._greenplum_version = 7
+
+        is_partitioned, partition = self.greenplum_source.get_table_partition_details(
+            "sales", "public", MagicMock()
+        )
+
+        assert is_partitioned is True
+        assert partition == TablePartition(
+            columns=[
+                PartitionColumnDetails(
+                    columnName="sale_date",
+                    intervalType=PartitionIntervalTypes.TIME_UNIT,
+                    interval=None,
+                )
+            ]
+        )
+
+    def test_partition_details_v6(self):
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+
+        mock_conn.execute.return_value.all.return_value = [
+            PartitionRow(
+                schema="public",
+                table_name="sales",
+                partition_strategy="list",
+                column_name="region",
+            )
+        ]
+
+        self.greenplum_source.engine = mock_engine
+        self.greenplum_source._greenplum_version = 6
+
+        is_partitioned, partition = self.greenplum_source.get_table_partition_details(
+            "sales", "public", MagicMock()
+        )
+
+        assert is_partitioned is True
+        assert partition == TablePartition(
+            columns=[
+                PartitionColumnDetails(
+                    columnName="region",
+                    intervalType=PartitionIntervalTypes.COLUMN_VALUE,
+                    interval=None,
+                )
+            ]
+        )
+
+    def test_partition_details_no_results(self):
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn.execute.return_value.all.return_value = []
+
+        self.greenplum_source.engine = mock_engine
+        self.greenplum_source._greenplum_version = 7
+
+        is_partitioned, partition = self.greenplum_source.get_table_partition_details(
+            "not_partitioned", "public", MagicMock()
+        )
+
+        assert is_partitioned is False
+        assert partition is None
+
+    def test_partition_details_expression_key_returns_false(self):
+        """Expression-based partition keys yield NULL column_name rows; the
+        table should be reported as non-partitioned rather than partitioned
+        with an empty columns list."""
+        mock_engine = MagicMock()
+        mock_conn = MagicMock()
+        mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_engine.connect.return_value.__exit__ = MagicMock(return_value=False)
+        mock_conn.execute.return_value.all.return_value = [
+            PartitionRow(
+                schema="public",
+                table_name="sales",
+                partition_strategy="range",
+                column_name=None,
+            )
+        ]
+
+        self.greenplum_source.engine = mock_engine
+        self.greenplum_source._greenplum_version = 7
+
+        is_partitioned, partition = self.greenplum_source.get_table_partition_details(
+            "sales", "public", MagicMock()
+        )
+
+        assert is_partitioned is False
+        assert partition is None
