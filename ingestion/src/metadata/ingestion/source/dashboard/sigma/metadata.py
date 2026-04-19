@@ -18,11 +18,19 @@ from metadata.generated.schema.api.data.createDashboard import CreateDashboardRe
 from metadata.generated.schema.api.data.createDashboardDataModel import (
     CreateDashboardDataModelRequest,
 )
+from metadata.generated.schema.api.lineage.addLineage import AddLineageRequest
 from metadata.generated.schema.entity.data.chart import Chart
+from metadata.generated.schema.entity.data.dashboard import Dashboard
 from metadata.generated.schema.entity.data.dashboardDataModel import (
     DashboardDataModel,
     DataModelType,
 )
+from metadata.generated.schema.type.entityLineage import (
+    EntitiesEdge,
+    LineageDetails,
+)
+from metadata.generated.schema.type.entityLineage import Source as LineageSource
+from metadata.generated.schema.type.entityReference import EntityReference
 from metadata.generated.schema.entity.data.table import Column, DataType, Table
 from metadata.generated.schema.entity.services.connections.dashboard.sigmaConnection import (
     SigmaConnection,
@@ -135,6 +143,17 @@ class SigmaSource(DashboardServiceSource):
                         )
                     )
                     for chart in self.context.get().charts or []
+                ],
+                dataModels=[
+                    FullyQualifiedEntityName(
+                        fqn.build(
+                            self.metadata,
+                            entity_type=DashboardDataModel,
+                            service_name=self.context.get().dashboard_service,
+                            data_model_name=dm,
+                        )
+                    )
+                    for dm in self.context.get().dataModels or []
                 ],
                 service=FullyQualifiedEntityName(self.context.get().dashboard_service),
                 sourceUrl=SourceUrl(dashboard_details.url),
@@ -337,13 +356,76 @@ class SigmaSource(DashboardServiceSource):
         db_service_prefix: Optional[str] = None,  # noqa: UP045
     ):
         """
-        Yield dashboard lineage using SQL query parsing (primary) or file-based (fallback)
+        Yield dashboard lineage using SQL query parsing (primary) or file-based (fallback).
+
+        Emits two kinds of lineage edges:
+
+        1. **DataModel → Dashboard**: for every data model linked to this dashboard.
+           Uses the ``Dashboard.dataModels`` EntityReferences already stored by
+           ``yield_dashboard``, so no extra OM API calls per element are needed.
+
+        2. **Table → DataModel**: for visualization elements (charts, tables, pivots)
+           that have a resolvable source table in OM.  Non-visualization elements
+           (text boxes, dividers, buttons, controls) are skipped to avoid Sigma API
+           500 errors on elements that carry no upstream lineage.
         """
         if not dashboard_details:
             logger.warning(f"Skipping lineage - dashboard details are None (API error)")  # noqa: F541
             return
 
-        queries_response = self.client.get_workbook_queries(dashboard_details.workbookId)
+        # Fetch the Dashboard entity to build DataModel→Dashboard lineage edges.
+        dashboard_fqn = fqn.build(
+            self.metadata,
+            entity_type=Dashboard,
+            service_name=self.context.get().dashboard_service,
+            dashboard_name=str(dashboard_details.workbookId),
+        )
+        dashboard_entity = self.metadata.get_by_name(
+            entity=Dashboard, fqn=dashboard_fqn
+        )
+
+        # Build elementId → EntityReference mapping.
+        # DataModel.name == elementId (set in yield_datamodel), so dr.name is the key.
+        dm_ref_by_element_id: dict = {}
+        if dashboard_entity and dashboard_entity.dataModels:
+            for dr in dashboard_entity.dataModels:
+                if dr.name:
+                    dm_ref_by_element_id[dr.name] = dr
+
+        # Yield DataModel→Dashboard lineage edges for every element.
+        for data_model in self.data_models or []:
+            try:
+                dm_ref = dm_ref_by_element_id.get(data_model.elementId)
+                if dm_ref and dashboard_entity:
+                    yield Either(
+                        right=AddLineageRequest(
+                            edge=EntitiesEdge(
+                                fromEntity=EntityReference(
+                                    id=dm_ref.id,
+                                    type="dashboardDataModel",
+                                ),
+                                toEntity=EntityReference(
+                                    id=dashboard_entity.id.root,
+                                    type="dashboard",
+                                ),
+                                lineageDetails=LineageDetails(
+                                    source=LineageSource.DashboardLineage,
+                                ),
+                            )
+                        )
+                    )
+            except Exception as exc:
+                yield Either(
+                    left=StackTraceError(
+                        name=f"{dashboard_details.name} DataModel→Dashboard Lineage",
+                        error=f"Error yielding DataModel→Dashboard edge for {data_model.elementId}: {exc}",
+                        stackTrace=traceback.format_exc(),
+                    )
+                )
+
+        queries_response = self.client.get_workbook_queries(
+            dashboard_details.workbookId
+        )
 
         if not queries_response or not queries_response.entries:
             yield from self._yield_lineage_from_files(dashboard_details, db_service_prefix)
