@@ -241,10 +241,11 @@ class greenplumUnitTest(TestCase):
         assert is_partitioned is False
         assert partition is None
 
-    def test_partition_details_expression_key_returns_false(self):
+    def test_partition_details_expression_key_returns_true_no_columns(self):
         """Expression-based partition keys yield NULL column_name rows; the
-        table should be reported as non-partitioned rather than partitioned
-        with an empty columns list."""
+        table should still be reported as partitioned (is_partitioned=True)
+        because a row exists in the partitioning catalog, even though we
+        cannot resolve the column names yet.  partition details are None."""
         mock_engine = MagicMock()
         mock_conn = MagicMock()
         mock_engine.connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
@@ -265,5 +266,5 @@ class greenplumUnitTest(TestCase):
             "sales", "public", MagicMock()
         )
 
-        assert is_partitioned is False
+        assert is_partitioned is True
         assert partition is None

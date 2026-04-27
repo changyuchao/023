@@ -246,10 +246,12 @@ class GreenplumSource(CommonDbSourceService, MultiDBSource):
     def _build_partition_result(
         result,
     ) -> Tuple[bool, Optional[TablePartition]]:
-        # TODO: support expression-based partition keys. When a partition key is
-        # an expression (not a plain column), pg_partitioned_table.partattrs /
-        # pg_partition.paratts contains 0, so the join to information_schema.columns
-        # yields NULL column_name and the row is filtered out below.
+        # When a partition key is an expression (not a plain column),
+        # pg_partitioned_table.partattrs / pg_partition.paratts contains 0, so the
+        # join to information_schema.columns yields NULL column_name and the row is
+        # filtered out below. The table is still partitioned; we just cannot surface
+        # the partition-column details yet. Return (True, None) so it is ingested as
+        # TableType.Partitioned rather than TableType.Regular.
         if not result:
             return False, None
         columns = [
@@ -265,5 +267,6 @@ class GreenplumSource(CommonDbSourceService, MultiDBSource):
             if row.column_name
         ]
         if not columns:
-            return False, None
+            # Partition exists but all keys are expression-based (column_name is NULL).
+            return True, None
         return True, TablePartition(columns=columns)
