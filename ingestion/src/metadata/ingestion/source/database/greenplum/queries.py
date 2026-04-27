@@ -55,7 +55,7 @@ GREENPLUM_PARTITION_DETAILS_V6 = textwrap.dedent(
          from
              pg_catalog.pg_partition) pt
     join
-        pg_class par
+        pg_catalog.pg_class par
     on
         par.oid = pt.parrelid
     left join
@@ -88,13 +88,13 @@ GREENPLUM_PARTITION_DETAILS_V7 = textwrap.dedent(
                   when 'r' then 'range' end as partition_strategy,
              unnest(partattrs) column_index
          from
-             pg_partitioned_table) pt
+             pg_catalog.pg_partitioned_table) pt
     join
-        pg_class par
+        pg_catalog.pg_class par
     on
         par.oid = pt.partrelid
     join
-        pg_namespace ns on ns.oid = par.relnamespace
+        pg_catalog.pg_namespace ns on ns.oid = par.relnamespace
     left join
         information_schema.columns col
     on
