@@ -123,40 +123,32 @@ class GreenplumSource(CommonDbSourceService, MultiDBSource):
                 match = re.search(r"Greenplum Database (\d+)", version_string)
                 if match:
                     self._greenplum_version = int(match.group(1))
-                    logger.info(
-                        "Detected Greenplum major version %d", self._greenplum_version
-                    )
+                    logger.info("Detected Greenplum major version %d", self._greenplum_version)
                 else:
                     logger.warning(
-                        "Could not parse Greenplum major version from"
-                        " SELECT version() output, defaulting to 7"
+                        "Could not parse Greenplum major version from SELECT version() output, "
+                        "defaulting conservatively to 6"
                     )
                     logger.debug("Full version() output: %s", version_string)
-                    self._greenplum_version = 7
+                    self._greenplum_version = 6
             except SQLAlchemyError as exc:
                 logger.debug(traceback.format_exc())
                 logger.warning(
-                    "Could not determine Greenplum version (%s), defaulting to 7",
+                    "Could not determine Greenplum version (%s), defaulting conservatively to 6",
                     exc,
                 )
-                self._greenplum_version = 7
+                self._greenplum_version = 6
         return self._greenplum_version
 
     def _is_v7_or_later(self) -> bool:
         return self._get_greenplum_major_version() >= 7
 
-    def query_table_names_and_types(
-        self, schema_name: str
-    ) -> Iterable[TableNameAndType]:
+    def query_table_names_and_types(self, schema_name: str) -> Iterable[TableNameAndType]:
         """
         Overwrite the inspector implementation to handle partitioned
         and foreign types
         """
-        table_names_query = (
-            GREENPLUM_GET_TABLE_NAMES_V7
-            if self._is_v7_or_later()
-            else GREENPLUM_GET_TABLE_NAMES_V6
-        )
+        table_names_query = GREENPLUM_GET_TABLE_NAMES_V7 if self._is_v7_or_later() else GREENPLUM_GET_TABLE_NAMES_V6
         result = self.connection.execute(
             sql.text(table_names_query),
             {"schema": schema_name},
