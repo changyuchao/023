@@ -146,9 +146,9 @@ class SigmaSource(DashboardServiceSource):
                                 data_model_name=dm,
                             )
                         )
-                        for dm in self.context.get().dataModels  # type: ignore[attr-defined]
+                        for dm in getattr(self.context.get(), "dataModels", None) or []
                     ]
-                    if self.context.get().dataModels  # type: ignore[attr-defined]
+                    if getattr(self.context.get(), "dataModels", None)
                     else None
                 ),
                 service=FullyQualifiedEntityName(self.context.get().dashboard_service),
