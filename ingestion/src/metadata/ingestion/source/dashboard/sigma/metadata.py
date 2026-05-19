@@ -121,6 +121,17 @@ class SigmaSource(DashboardServiceSource):
             return
 
         try:
+            _dm_fqns = [
+                FullyQualifiedEntityName(
+                    fqn.build(  # type: ignore[arg-type]
+                        self.metadata,
+                        entity_type=DashboardDataModel,
+                        service_name=self.context.get().dashboard_service,  # type: ignore[attr-defined]
+                        data_model_name=dm,
+                    )
+                )
+                for dm in getattr(self.context.get(), "dataModels", None) or []
+            ]
             dashboard_request = CreateDashboardRequest(
                 name=EntityName(str(dashboard_details.workbookId)),
                 displayName=dashboard_details.name,
@@ -136,17 +147,7 @@ class SigmaSource(DashboardServiceSource):
                     )
                     for chart in self.context.get().charts or []
                 ],
-                dataModels=[
-                    FullyQualifiedEntityName(
-                        fqn.build(  # type: ignore[arg-type]
-                            self.metadata,
-                            entity_type=DashboardDataModel,
-                            service_name=self.context.get().dashboard_service,  # type: ignore[attr-defined]
-                            data_model_name=dm,
-                        )
-                    )
-                    for dm in getattr(self.context.get(), "dataModels", None) or []
-                ],
+                dataModels=_dm_fqns or None,
                 service=FullyQualifiedEntityName(self.context.get().dashboard_service),
                 sourceUrl=SourceUrl(dashboard_details.url),
                 owners=self.get_owner_ref(dashboard_details=dashboard_details),

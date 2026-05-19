@@ -156,7 +156,7 @@ EXPECTED_DASHBOARD = [
         description="SAMPLE DESCRIPTION",
         sourceUrl="http://url.com/to/dashboard",
         charts=[],
-        dataModels=[],
+        dataModels=None,
         service=FullyQualifiedEntityName("mock_sigma"),
     )
 ]
@@ -264,6 +264,24 @@ class SigmaUnitTest(TestCase):
         """
         results = list(self.sigma.yield_dashboard(MOCK_DASHBOARD_DETAILS))
         self.assertEqual(EXPECTED_DASHBOARD, [res.right for res in results])
+
+    @patch("metadata.ingestion.source.dashboard.sigma.metadata.fqn.build")
+    def test_yield_dashboard_with_data_models(self, mock_fqn_build):
+        """
+        Verify that dataModels FQNs are populated when the context has data models.
+        """
+        mock_fqn_build.return_value = "mock_sigma.elem1"
+        self.sigma.context.get().__dict__["dataModels"] = ["elem1"]
+        try:
+            results = list(self.sigma.yield_dashboard(MOCK_DASHBOARD_DETAILS))
+            self.assertEqual(len(results), 1)
+            dashboard = results[0].right
+            self.assertEqual(
+                dashboard.dataModels,
+                [FullyQualifiedEntityName("mock_sigma.elem1")],
+            )
+        finally:
+            self.sigma.context.get().__dict__.pop("dataModels", None)
 
     def test_yield_chart(self):
         """
