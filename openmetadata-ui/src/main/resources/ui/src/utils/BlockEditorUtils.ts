@@ -60,6 +60,10 @@ const _convertMarkdownFormatToHtmlString = (markdown: string) => {
     hashTagList.map((hashTag) => [hashTag, getEntityDetail(hashTag)])
   );
 
+  // hrefs are stored unprefixed; EditorSlots.tsx applies `inCurrentAppContext`
+  // at click time. Baking the prefix in here would (a) compound when the click
+  // handler re-applies it for non-idempotent providers, and (b) persist a
+  // host-specific prefix into stored content (descriptions, feed comments).
   mentionMap.forEach((value, key) => {
     if (value) {
       const [, href, rawEntityType, fqn] = value;

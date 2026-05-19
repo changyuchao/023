@@ -21,6 +21,7 @@ import {
   setEditorContent,
   transformImgTagsToFileAttachment,
 } from './BlockEditorUtils';
+import { registerAppContextProvider } from './RouterUtils';
 
 describe('getTextFromHtmlString', () => {
   it('should return empty string when input is undefined', () => {
@@ -161,6 +162,41 @@ describe('formatContent', () => {
     expect(result).toContain(
       '<p>This <a data-type="mention" data-label="Infrastructure" href="http://localhost:3000/settings/members/teams/Infrastructure" data-entitytype="team" data-fqn="Infrastructure"><#E::team::Infrastructure|[@Infrastructure](http://localhost:3000/settings/members/teams/Infrastructure)></a> team</p>'
     );
+  });
+
+  describe('mention/hashtag href storage', () => {
+    afterEach(() => {
+      registerAppContextProvider(null);
+    });
+
+    // Prefixing happens at click time in EditorSlots.tsx so stored content
+    // stays canonical and portable across embedding contexts. Hrefs in the
+    // generated HTML must not be rewritten regardless of whether a provider
+    // is registered.
+    it('stores canonical hrefs even when a provider is registered', () => {
+      registerAppContextProvider((u) => `/host${u}`);
+
+      const input =
+        'hi [@Infrastructure](http://localhost:3000/settings/members/teams/Infrastructure)';
+
+      const result = formatContent(input, 'client');
+
+      expect(result).toContain(
+        'href="http://localhost:3000/settings/members/teams/Infrastructure"'
+      );
+      expect(result).not.toContain('/host');
+    });
+
+    it('stores canonical hrefs when no provider is registered', () => {
+      const input =
+        'hi [@Infrastructure](http://localhost:3000/settings/members/teams/Infrastructure)';
+
+      const result = formatContent(input, 'client');
+
+      expect(result).toContain(
+        'href="http://localhost:3000/settings/members/teams/Infrastructure"'
+      );
+    });
   });
 });
 
