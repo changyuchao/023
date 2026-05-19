@@ -156,6 +156,7 @@ EXPECTED_DASHBOARD = [
         description="SAMPLE DESCRIPTION",
         sourceUrl="http://url.com/to/dashboard",
         charts=[],
+        dataModels=[],
         service=FullyQualifiedEntityName("mock_sigma"),
     )
 ]
