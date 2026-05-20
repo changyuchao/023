@@ -354,9 +354,6 @@ class SigmaSource(DashboardServiceSource):
         Only Table → DataModel edges are emitted here.  DataModel → Dashboard edges
         are handled automatically by the base class ``yield_datamodel_dashboard_lineage``
         which runs before this method inside ``yield_dashboard_lineage``.
-
-        Non-visualization elements (text boxes, dividers, buttons, controls) are skipped
-        to avoid Sigma API 500 errors on elements that carry no upstream lineage.
         """
         if not dashboard_details:
             logger.warning(f"Skipping lineage - dashboard details are None (API error)")  # noqa: F541
