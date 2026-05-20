@@ -123,10 +123,10 @@ class SigmaSource(DashboardServiceSource):
         try:
             _dm_fqns = [
                 FullyQualifiedEntityName(
-                    fqn.build(  # type: ignore[arg-type]
+                    fqn.build(
                         self.metadata,
                         entity_type=DashboardDataModel,
-                        service_name=self.context.get().dashboard_service,  # type: ignore[attr-defined]
+                        service_name=self.context.get().dashboard_service,
                         data_model_name=dm,
                     )
                 )
