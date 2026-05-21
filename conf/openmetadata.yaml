@@ -11,7 +11,6 @@
 
 clusterName: ${OPENMETADATA_CLUSTER_NAME:-openmetadata}
 
-
 swagger:
   resourcePackage: org.openmetadata.service.resources
 
