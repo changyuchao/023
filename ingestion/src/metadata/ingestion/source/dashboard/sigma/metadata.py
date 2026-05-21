@@ -121,6 +121,17 @@ class SigmaSource(DashboardServiceSource):
             return
 
         try:
+            _dm_fqns = [
+                FullyQualifiedEntityName(
+                    fqn.build(
+                        self.metadata,
+                        entity_type=DashboardDataModel,
+                        service_name=self.context.get().dashboard_service,
+                        data_model_name=dm,
+                    )
+                )
+                for dm in getattr(self.context.get(), "dataModels", None) or []
+            ]
             dashboard_request = CreateDashboardRequest(
                 name=EntityName(str(dashboard_details.workbookId)),
                 displayName=dashboard_details.name,
@@ -136,6 +147,7 @@ class SigmaSource(DashboardServiceSource):
                     )
                     for chart in self.context.get().charts or []
                 ],
+                dataModels=_dm_fqns or None,
                 service=FullyQualifiedEntityName(self.context.get().dashboard_service),
                 sourceUrl=SourceUrl(dashboard_details.url),
                 owners=self.get_owner_ref(dashboard_details=dashboard_details),
@@ -337,7 +349,11 @@ class SigmaSource(DashboardServiceSource):
         db_service_prefix: Optional[str] = None,  # noqa: UP045
     ):
         """
-        Yield dashboard lineage using SQL query parsing (primary) or file-based (fallback)
+        Yield dashboard lineage using SQL query parsing (primary) or file-based (fallback).
+
+        Only Table → DataModel edges are emitted here.  DataModel → Dashboard edges
+        are handled automatically by the base class ``yield_datamodel_dashboard_lineage``
+        which runs before this method inside ``yield_dashboard_lineage``.
         """
         if not dashboard_details:
             logger.warning(f"Skipping lineage - dashboard details are None (API error)")  # noqa: F541
