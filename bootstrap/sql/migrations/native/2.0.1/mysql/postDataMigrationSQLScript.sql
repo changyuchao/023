@@ -27,3 +27,19 @@ WHERE name = 'RdfIndexApp';
 UPDATE apps_marketplace
 SET json = JSON_SET(json, '$.appConfiguration.recreateIndex', CAST('true' AS JSON))
 WHERE name = 'RdfIndexApp';
+
+-- Add Topic permissions to AutoClassificationBotPolicy for messaging auto-classification support
+UPDATE policy_entity
+SET json = JSON_ARRAY_INSERT(
+    json,
+    '$.rules[2]',
+    JSON_OBJECT(
+        'name', 'AutoClassificationBotRule-Allow-Topic',
+        'description', 'Allow adding tags and sample data to the topics',
+        'resources', JSON_ARRAY('Topic'),
+        'operations', JSON_ARRAY('EditAll', 'ViewAll'),
+        'effect', 'allow'
+    )
+)
+WHERE JSON_UNQUOTE(JSON_EXTRACT(json, '$.name')) = 'AutoClassificationBotPolicy'
+  AND JSON_EXTRACT(json, '$.rules[2].name') != 'AutoClassificationBotRule-Allow-Topic';
