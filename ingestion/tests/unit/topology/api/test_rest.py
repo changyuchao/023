@@ -152,6 +152,7 @@ MOCK_JSON_RESPONSE = {
             "description": "Everything about your Pets",
         },
         {"name": "store", "description": "Access to Petstore orders"},
+        {"name": "user", "description": "Operations about user"},
     ],
 }
 
@@ -425,8 +426,12 @@ MOCK_RESPONSE_NO_SCHEMA = {"responses": {"200": {"description": "successful oper
 
 
 class RESTTest(TestCase):
+    @patch(
+        "metadata.ingestion.source.api.api_service.get_connection",
+        return_value=MOCK_JSON_RESPONSE,
+    )
     @patch("metadata.ingestion.source.api.api_service.ApiServiceSource.test_connection")
-    def __init__(self, methodName, test_connection) -> None:  # noqa: N803
+    def __init__(self, methodName, test_connection, get_connection) -> None:  # noqa: N803
         super().__init__(methodName)
         test_connection.return_value = False
         self.config = OpenMetadataWorkflowConfig.model_validate(mock_rest_config)
@@ -455,10 +460,8 @@ class RESTTest(TestCase):
         assert collection_request == EXPECTED_COLLECTION_REQUEST
 
     def test_all_collections(self):
-        with patch.object(self.rest_source.connection, "json", return_value=MOCK_JSON_RESPONSE):
-            collections = list(self.rest_source.get_api_collections())
+        collections = list(self.rest_source.get_api_collections())
         MOCK_COLLECTIONS_COPY = deepcopy(MOCK_COLLECTIONS)  # noqa: N806
-        MOCK_COLLECTIONS_COPY[2].description = Markdown(root="Operations about user")
         MOCK_COLLECTIONS_COPY.append(
             RESTCollection(
                 name=EntityName(root="default"),
@@ -479,8 +482,12 @@ class RESTTest(TestCase):
         endpoint_url = self.rest_source._generate_endpoint_url(MOCK_SINGLE_COLLECTION, MOCK_SINGLE_ENDPOINT)
         assert endpoint_url == MOCK_STORE_ORDER_URL
 
+    @patch(
+        "metadata.ingestion.source.api.api_service.get_connection",
+        return_value=MOCK_JSON_RESPONSE,
+    )
     @patch("metadata.ingestion.source.api.api_service.ApiServiceSource.test_connection")
-    def test_collection_filter_pattern(self, test_connection):
+    def test_collection_filter_pattern(self, test_connection, get_connection):
         """test collection filter pattern"""
         test_connection.return_value = False
         # Test with include pattern
@@ -1021,8 +1028,12 @@ class RESTTest(TestCase):
         # When no items key exists, children is None
         assert result.children is None
 
+    @patch(
+        "metadata.ingestion.source.api.api_service.get_connection",
+        return_value=MOCK_JSON_RESPONSE,
+    )
     @patch("metadata.ingestion.source.api.api_service.ApiServiceSource.test_connection")
-    def test_endpoint_filter_pattern(self, test_connection):
+    def test_endpoint_filter_pattern(self, test_connection, get_connection):
         """test endpoint filter pattern"""
         test_connection.return_value = False
 
@@ -1311,6 +1322,39 @@ class TestParseOpenAPISchemaFromS3:
         creds = AWSCredentials(awsRegion="us-east-1")
         with pytest.raises(OpenAPIParseError, match="Failed to parse S3 JSON file"):
             parse_openapi_schema_from_s3("https://bucket.s3.us-east-1.amazonaws.com/schema.json", creds)
+
+    @patch("metadata.clients.aws_client.AWSClient")
+    def test_json_array_includes_s3_url_in_error(self, mock_aws_client_cls):
+        """A .json S3 object containing an array reports s3://bucket/key in the error."""
+        mock_s3 = MagicMock()
+        mock_s3.get_object.return_value = {"Body": BytesIO(b"[1, 2, 3]")}
+        mock_aws_client_cls.return_value.get_s3_client.return_value = mock_s3
+
+        creds = AWSCredentials(awsRegion="us-east-1")
+        with pytest.raises(OpenAPIParseError, match=r"s3://bucket/schema\.json"):
+            parse_openapi_schema_from_s3("https://bucket.s3.us-east-1.amazonaws.com/schema.json", creds)
+
+    @patch("metadata.clients.aws_client.AWSClient")
+    def test_yaml_scalar_includes_s3_url_in_error(self, mock_aws_client_cls):
+        """A .yaml S3 object with a bare scalar reports s3://bucket/key in the error."""
+        mock_s3 = MagicMock()
+        mock_s3.get_object.return_value = {"Body": BytesIO(b"just a string")}
+        mock_aws_client_cls.return_value.get_s3_client.return_value = mock_s3
+
+        creds = AWSCredentials(awsRegion="us-east-1")
+        with pytest.raises(OpenAPIParseError, match=r"s3://bucket/schema\.yaml"):
+            parse_openapi_schema_from_s3("https://bucket.s3.us-east-1.amazonaws.com/schema.yaml", creds)
+
+    @patch("metadata.clients.aws_client.AWSClient")
+    def test_unknown_extension_includes_s3_url_in_error(self, mock_aws_client_cls):
+        """An unknown-extension S3 object that fails both JSON and YAML reports s3://bucket/key."""
+        mock_s3 = MagicMock()
+        mock_s3.get_object.return_value = {"Body": BytesIO(b"[1, 2, 3]")}
+        mock_aws_client_cls.return_value.get_s3_client.return_value = mock_s3
+
+        creds = AWSCredentials(awsRegion="us-east-1")
+        with pytest.raises(OpenAPIParseError, match=r"s3://bucket/schema\.txt"):
+            parse_openapi_schema_from_s3("https://bucket.s3.us-east-1.amazonaws.com/schema.txt", creds)
 
 
 class TestGetConnectionS3:
