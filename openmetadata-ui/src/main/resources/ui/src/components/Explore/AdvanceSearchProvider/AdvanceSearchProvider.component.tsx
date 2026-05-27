@@ -18,7 +18,7 @@ import {
   OldJsonTree,
   Utils as QbUtils,
 } from '@react-awesome-query-builder/antd';
-import { isEmpty, isEqual, isNil, isString } from 'lodash';
+import { isEmpty, isArray, isEqual, isNil, isString } from 'lodash';
 import Qs from 'qs';
 import {
   createContext,
@@ -26,9 +26,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { EntityType } from '../../../enums/entity.enum';
 import { SearchIndex } from '../../../enums/search.enum';
 import useCustomLocation from '../../../hooks/useCustomLocation/useCustomLocation';
 import { TabsInfoData } from '../../../pages/ExplorePage/ExplorePage.interface';
@@ -88,9 +90,35 @@ export const AdvanceSearchProvider = ({
     null
   );
 
+  // Tracks which effectiveEntityType was used to populate the customProps cache
+  // (e.g., "databaseSchema" when the user is on the Database Schema explore tab,
+  // or undefined when showing all entity types). The cache must be invalidated
+  // whenever users switch between explore tabs so that extension field paths are
+  // rebuilt for the new entity type context.
+  const customPropsEntityTypeRef = useRef<string | undefined>(undefined);
+
   const [searchIndex, setSearchIndex] = useState<
     SearchIndex | Array<SearchIndex>
   >(getSearchIndexFromTabInfo(tabsInfo, tab));
+
+  // When entityType is not explicitly provided, derive it from the current searchIndex
+  // so that custom property extension field paths do not include the entity type namespace
+  // prefix. The Elasticsearch `extension` field uses the `flattened` type and stores data
+  // WITHOUT the entity type prefix (e.g., key is "informationOwners.displayName", not
+  // "databaseSchema.informationOwners.displayName"), so omitting the prefix is required
+  // for queries to match actual documents.
+  const effectiveEntityType = useMemo(() => {
+    if (entityType) {
+      return entityType;
+    }
+    if (isArray(searchIndex)) {
+      return undefined;
+    }
+    const mapping = searchClassBase.getSearchIndexEntityTypeMapping();
+    const mapped = mapping[searchIndex];
+    // EntityType.ALL represents a multi-entity context — preserve namespace prefixes
+    return mapped && mapped !== EntityType.ALL ? mapped : undefined;
+  }, [entityType, searchIndex]);
 
   const changeSearchIndex = useCallback(
     (index: SearchIndex | Array<SearchIndex>) => {
@@ -231,7 +259,7 @@ export const AdvanceSearchProvider = ({
           resEntityType,
           fields,
           subfields,
-          entityType,
+          effectiveEntityType,
           searchOutputType
         );
       });
@@ -249,10 +277,18 @@ export const AdvanceSearchProvider = ({
       isExplorePage,
     });
 
-    let extensionSubField = customProps;
+    // Use cached custom properties only if the effective entity type matches the
+    // context used to build the cache. When users switch explore tabs the entity
+    // type changes, so the cache must be refetched to rebuild extension field paths
+    // with the correct namespace context for the new entity type.
+    let extensionSubField =
+      customPropsEntityTypeRef.current === effectiveEntityType
+        ? customProps
+        : null;
     if (extensionSubField === null) {
       extensionSubField = await fetchCustomPropertyType();
       setCustomProps(extensionSubField);
+      customPropsEntityTypeRef.current = effectiveEntityType;
     }
 
     if (
