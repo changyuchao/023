@@ -58,6 +58,11 @@ from metadata.ingestion.source.connections import get_connection, test_connectio
 from metadata.ingestion.source.pipeline.openlineage.models import TableDetails
 from metadata.ingestion.source.pipeline.openlineage.utils import FQNNotFoundException
 from metadata.utils import fqn
+from metadata.utils.filter_visibility import (
+    log_discovered,
+    log_filtered,
+    log_step_summary,
+)
 from metadata.utils.filters import filter_by_pipeline
 from metadata.utils.helpers import retry_with_docker_host
 from metadata.utils.logger import ingestion_logger
@@ -345,6 +350,10 @@ class PipelineServiceSource(TopologyRunnerMixin, Source, ABC):
 
     def close(self):
         """Method to implement any required logic after the ingestion process is completed"""
+        try:
+            log_step_summary(logger, self.status, self.config.serviceName)
+        except Exception:
+            logger.warning("Filter visibility report failed; continuing close()", exc_info=True)
         self.metadata.compute_percentile(Pipeline, self.today)
 
     def get_services(self) -> Iterable[WorkflowSource]:
@@ -354,15 +363,24 @@ class PipelineServiceSource(TopologyRunnerMixin, Source, ABC):
         yield Either(right=self.metadata.get_create_service_from_source(entity=PipelineService, config=config))
 
     def get_pipeline(self) -> Any:
-        for pipeline_detail in self.get_pipelines_list():
-            pipeline_name = self.get_pipeline_name(pipeline_detail)
+        # `or []` for null safety + isinstance check to skip the redundant
+        # shallow copy when the source already returned a list.
+        pipelines_result = self.get_pipelines_list() or []
+        pipelines = pipelines_result if isinstance(pipelines_result, list) else list(pipelines_result)
+        # Compute names once and reuse — `get_pipeline_name` is a
+        # connector-specific call that may not be free.
+        pipeline_pairs = [(p, self.get_pipeline_name(p)) for p in pipelines]
+        log_discovered(logger, self.status, "Pipeline", [n for _, n in pipeline_pairs])
+        for pipeline_detail, pipeline_name in pipeline_pairs:
             if filter_by_pipeline(
                 self.source_config.pipelineFilterPattern,
                 pipeline_name,
             ):
-                self.status.filter(
+                log_filtered(
+                    logger,
+                    self.status,
+                    "Pipeline",
                     pipeline_name,
-                    "Pipeline Filtered Out",
                 )
                 continue
             yield pipeline_detail

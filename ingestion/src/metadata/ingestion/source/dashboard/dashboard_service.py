@@ -74,6 +74,11 @@ from metadata.ingestion.models.topology import (
 from metadata.ingestion.ometa.ometa_api import OpenMetadata
 from metadata.ingestion.source.connections import get_connection, test_connection_common
 from metadata.utils import fqn
+from metadata.utils.filter_visibility import (
+    log_discovered,
+    log_filtered,
+    log_step_summary,
+)
 from metadata.utils.filters import filter_by_dashboard, filter_by_project
 from metadata.utils.logger import ingestion_logger
 
@@ -423,6 +428,10 @@ class DashboardServiceSource(TopologyRunnerMixin, Source, ABC):
             return
 
     def close(self):
+        try:
+            log_step_summary(logger, self.status, self.config.serviceName)
+        except Exception:
+            logger.warning("Filter visibility report failed; continuing close()", exc_info=True)
         self.metadata.close()
 
     def get_services(self) -> Iterable[WorkflowSource]:
@@ -571,15 +580,26 @@ class DashboardServiceSource(TopologyRunnerMixin, Source, ABC):
         """
         Method to iterate through dashboard lists filter dashboards & yield dashboard details
         """
-        for dashboard in self.get_dashboards_list():
-            dashboard_name = self.get_dashboard_name(dashboard)
+        # `or []` matches the Optional[List[Any]] contract used by Pipeline /
+        # Messaging sources — `list(None)` would raise TypeError if a
+        # concrete connector returned None for an empty workspace. Avoid
+        # the extra shallow copy when the source already gave us a list.
+        dashboards_result = self.get_dashboards_list() or []
+        dashboards = dashboards_result if isinstance(dashboards_result, list) else list(dashboards_result)
+        # Compute names once and reuse — `get_dashboard_name` is a
+        # connector-specific call that may not be free.
+        dashboard_pairs = [(d, self.get_dashboard_name(d)) for d in dashboards]
+        log_discovered(logger, self.status, "Dashboard", [n for _, n in dashboard_pairs])
+        for dashboard, dashboard_name in dashboard_pairs:
             if filter_by_dashboard(
                 self.source_config.dashboardFilterPattern,
                 dashboard_name,
             ):
-                self.status.filter(
+                log_filtered(
+                    logger,
+                    self.status,
+                    "Dashboard",
                     dashboard_name,
-                    "Dashboard Filtered Out",
                 )
                 continue
 
@@ -599,9 +619,19 @@ class DashboardServiceSource(TopologyRunnerMixin, Source, ABC):
                     self.source_config.projectFilterPattern,
                     project_name,
                 ):
-                    self.status.filter(
-                        project_name,
-                        "Project / Workspace Filtered Out",
+                    # project_name was reassigned to a list above when the
+                    # connector returned multiple project names; coerce
+                    # to a single string so the stored reason and report
+                    # output stay readable (and _entity_type_from_reason
+                    # can still parse the reason cleanly).
+                    project_label = (
+                        project_name if isinstance(project_name, str) else ", ".join(str(p) for p in project_name)
+                    )
+                    log_filtered(
+                        logger,
+                        self.status,
+                        "Project",
+                        project_label,
                     )
                     continue
 

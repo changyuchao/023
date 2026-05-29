@@ -60,6 +60,11 @@ class Status(BaseModel):
     warnings: Annotated[List[Any], Field(default_factory=list)]  # noqa: UP006
     filtered: Annotated[List[Dict[str, str]], Field(default_factory=list)]  # noqa: UP006
     failures: Annotated[List[TruncatedStackTraceError], Field(default_factory=list)]  # noqa: UP006
+    discovered_counts: Annotated[Dict[str, int], Field(default_factory=dict)]  # noqa: UP006
+    # True per-entity-type count of filter rejections, even when the name is
+    # not appended to `filtered` because the per-type cap was hit. Source of
+    # truth for the end-of-step FILTER VISIBILITY REPORT count.
+    filtered_counts: Annotated[Dict[str, int], Field(default_factory=dict)]  # noqa: UP006
 
     def scanned(self, record: Any) -> None:
         """
@@ -100,6 +105,40 @@ class Status(BaseModel):
 
     def filter(self, key: str, reason: str) -> None:
         self.filtered.append({key: reason})
+
+    def get_filtered_count(self) -> int:
+        """True count of filter rejections, including any entries past the
+        per-entity-type cap that were counted in `filtered_counts` but not
+        appended to `filtered` to bound memory.
+
+        Handles three populations:
+          - Helper-driven types (in `filtered_counts`): true count comes
+            from `filtered_counts`, which keeps growing past the per-type
+            cap even when the name is not stored in `filtered`.
+          - Legacy direct `status.filter()` callers: not represented in
+            `filtered_counts`. Count them by walking `filtered` and
+            including only entries whose entity-type prefix isn't already
+            tracked by the helper, so we don't double-count.
+          - No helper usage at all: degenerate case; fall back to
+            `len(filtered)`.
+        """
+        if not self.filtered_counts:
+            return len(self.filtered)
+
+        helper_total = sum(self.filtered_counts.values())
+        tracked_types = set(self.filtered_counts)
+        legacy_count = 0
+        for entry in self.filtered:
+            for reason in entry.values():
+                if not any(reason.startswith(f"{t} ") for t in tracked_types):
+                    legacy_count += 1
+        return helper_total + legacy_count
+
+    def record_discovered(self, entity_type: str, count: int) -> None:
+        """Record the count of entities discovered from the source before any
+        filter pattern is applied. Used by log_step_summary to report the
+        discovered vs. filtered vs. kept breakdown."""
+        self.discovered_counts[entity_type] = self.discovered_counts.get(entity_type, 0) + count
 
     def as_string(self) -> str:
         parts = []
