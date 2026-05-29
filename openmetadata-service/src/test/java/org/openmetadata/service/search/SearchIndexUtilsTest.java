@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import jakarta.json.Json;
 import jakarta.json.JsonObject;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -28,6 +29,184 @@ import org.openmetadata.schema.type.change.ChangeSummary;
 import org.openmetadata.service.TypeRegistry;
 
 class SearchIndexUtilsTest {
+
+  private static final int LUCENE_MAX_TERM_BYTES = 32766;
+  private static final int MAX_VALUE_BUDGET = LUCENE_MAX_TERM_BYTES - 512;
+  private static final Set<String> COLUMNS_CHILDREN = Set.of("columns.children");
+  private static final Set<String> EXTENSION = Set.of("extension");
+
+  @Test
+  void capOversizeValuesTrimsLongLeafButKeepsShortOnes() {
+    String hugeDax = "Expression : " + "a".repeat(50_000);
+    Map<String, Object> child = new HashMap<>();
+    child.put("name", "Total Sales");
+    child.put("description", hugeDax);
+    Map<String, Object> column = new HashMap<>();
+    column.put("name", "Measures");
+    column.put("children", new ArrayList<>(List.of(child)));
+    Map<String, Object> doc = new HashMap<>();
+    doc.put("columns", new ArrayList<>(List.of(column)));
+    doc.put("displayName", "Sales Model");
+
+    SearchIndexUtils.capOversizeValues(
+        doc, COLUMNS_CHILDREN, () -> "type=table id=test fqn=test.model");
+
+    Map<String, Object> trimmedChild = firstChild(doc);
+    String trimmedDesc = (String) trimmedChild.get("description");
+    assertTrue(trimmedDesc.getBytes(StandardCharsets.UTF_8).length <= MAX_VALUE_BUDGET);
+    assertTrue(trimmedDesc.startsWith("Expression : "));
+    assertEquals("Total Sales", trimmedChild.get("name"));
+    assertEquals("Sales Model", doc.get("displayName"));
+  }
+
+  @Test
+  void capOversizeValuesIsMultiByteSafeAndHandlesDeepNesting() {
+    String multiByte = "和".repeat(20_000);
+    Map<String, Object> node = new HashMap<>();
+    node.put("name", "leaf");
+    node.put("description", multiByte);
+    for (int level = 0; level < 30; level++) {
+      Map<String, Object> parent = new HashMap<>();
+      parent.put("name", "c" + level);
+      parent.put("children", new ArrayList<>(List.of(node)));
+      node = parent;
+    }
+    Map<String, Object> doc = new HashMap<>();
+    doc.put("columns", new ArrayList<>(List.of(node)));
+
+    assertDoesNotThrow(
+        () ->
+            SearchIndexUtils.capOversizeValues(
+                doc, COLUMNS_CHILDREN, () -> "type=table id=test fqn=test.model"));
+
+    Map<String, Object> deepest = node;
+    while (deepest.get("children") != null) {
+      deepest = (Map<String, Object>) ((List<?>) deepest.get("children")).get(0);
+    }
+    String trimmed = (String) deepest.get("description");
+    byte[] trimmedBytes = trimmed.getBytes(StandardCharsets.UTF_8);
+    assertTrue(trimmedBytes.length < MAX_VALUE_BUDGET);
+    assertEquals(trimmed, new String(trimmedBytes, StandardCharsets.UTF_8));
+  }
+
+  @Test
+  void capOversizeValuesHandlesUnmodifiableListsFromDocBuilder() {
+    // parseFollowers/parseOwners return unmodifiable lists (Stream.toList()/List.of); the doc
+    // builder also yields List.of(...) collections. These must not break the in-place walk.
+    Map<String, Object> child = new HashMap<>();
+    child.put("name", "Total Sales");
+    child.put("description", "Expression : " + "a".repeat(50_000));
+    Map<String, Object> column = new HashMap<>();
+    column.put("name", "Measures");
+    column.put("children", new ArrayList<>(List.of(child)));
+    Map<String, Object> doc = new HashMap<>();
+    doc.put("followers", List.of("id-1", "id-2"));
+    doc.put("owners", List.of("owner-1"));
+    doc.put("columns", new ArrayList<>(List.of(column)));
+
+    assertDoesNotThrow(
+        () ->
+            SearchIndexUtils.capOversizeValues(
+                doc, COLUMNS_CHILDREN, () -> "type=table id=test fqn=test.model"));
+
+    assertEquals(List.of("id-1", "id-2"), doc.get("followers"));
+    assertEquals(List.of("owner-1"), doc.get("owners"));
+    String trimmedDesc = (String) firstChild(doc).get("description");
+    assertTrue(trimmedDesc.getBytes(StandardCharsets.UTF_8).length <= MAX_VALUE_BUDGET);
+  }
+
+  @Test
+  void capOversizeValuesOnlyTouchesFlatObjectFields() {
+    String huge = "x".repeat(50_000);
+    Map<String, Object> extension = new HashMap<>();
+    extension.put("customProp", huge);
+    Map<String, Object> doc = new HashMap<>();
+    doc.put("description", huge); // top-level text field — must NOT be trimmed
+    doc.put("schemaDefinition", huge); // text field — must NOT be trimmed
+    doc.put("extension", extension); // flat_object — MUST be trimmed
+
+    SearchIndexUtils.capOversizeValues(doc, EXTENSION, () -> "type=table id=test fqn=test.model");
+
+    assertEquals(huge, doc.get("description"));
+    assertEquals(huge, doc.get("schemaDefinition"));
+    @SuppressWarnings("unchecked")
+    String trimmedExt = (String) ((Map<String, Object>) doc.get("extension")).get("customProp");
+    assertTrue(trimmedExt.getBytes(StandardCharsets.UTF_8).length <= MAX_VALUE_BUDGET);
+  }
+
+  @Test
+  void capOversizeValuesSkipsObjectChildrenButTrimsColumnsChildren() {
+    String huge = "x".repeat(50_000);
+    // top-level object children (knowledgePage/glossaryTerm/container style) — must NOT be trimmed
+    Map<String, Object> objectChild = new HashMap<>();
+    objectChild.put("description", huge);
+    // columns.children (flat_object) — MUST be trimmed
+    Map<String, Object> colChild = new HashMap<>();
+    colChild.put("description", huge);
+    Map<String, Object> column = new HashMap<>();
+    column.put("children", new ArrayList<>(List.of(colChild)));
+    Map<String, Object> doc = new HashMap<>();
+    doc.put("children", new ArrayList<>(List.of(objectChild)));
+    doc.put("columns", new ArrayList<>(List.of(column)));
+
+    SearchIndexUtils.capOversizeValues(
+        doc, COLUMNS_CHILDREN, () -> "type=table id=test fqn=test.model");
+
+    @SuppressWarnings("unchecked")
+    String objectDesc =
+        (String) ((Map<String, Object>) ((List<?>) doc.get("children")).get(0)).get("description");
+    assertEquals(huge, objectDesc);
+    String trimmed = (String) firstChild(doc).get("description");
+    assertTrue(trimmed.getBytes(StandardCharsets.UTF_8).length <= MAX_VALUE_BUDGET);
+    assertNotEquals(huge, trimmed);
+  }
+
+  @Test
+  void capOversizeValuesNeverFailsIndexingOnError() {
+    // An oversized value inside an UNMODIFIABLE map (Map.of) would make entry.setValue throw;
+    // the cap is a best-effort safety net and must swallow it rather than fail the whole document.
+    Map<String, Object> doc = new HashMap<>();
+    doc.put("extension", Map.of("customProp", "x".repeat(50_000)));
+
+    assertDoesNotThrow(
+        () ->
+            SearchIndexUtils.capOversizeValues(
+                doc, EXTENSION, () -> "type=table id=test fqn=test.model"));
+  }
+
+  @Test
+  void capOversizeValuesTrimsTopicSchemaFieldsChildren() {
+    // Mirrors Topic/APIEndpoint: messageSchema (object Map) -> schemaFields (list) -> field ->
+    // children (flattened). messageSchema must be a Map (not a re-put POJO) for the cap to descend.
+    Map<String, Object> child = new HashMap<>();
+    child.put("name", "calc");
+    child.put("description", "Expression : " + "a".repeat(50_000));
+    Map<String, Object> field = new HashMap<>();
+    field.put("name", "rec");
+    field.put("children", new ArrayList<>(List.of(child)));
+    Map<String, Object> messageSchema = new HashMap<>();
+    messageSchema.put("schemaFields", new ArrayList<>(List.of(field)));
+    Map<String, Object> doc = new HashMap<>();
+    doc.put("messageSchema", messageSchema);
+
+    SearchIndexUtils.capOversizeValues(
+        doc, Set.of("messageSchema.schemaFields.children"), () -> "type=topic id=t fqn=t");
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> ms = (Map<String, Object>) doc.get("messageSchema");
+    @SuppressWarnings("unchecked")
+    Map<String, Object> f = (Map<String, Object>) ((List<?>) ms.get("schemaFields")).get(0);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> trimmedChild = (Map<String, Object>) ((List<?>) f.get("children")).get(0);
+    String desc = (String) trimmedChild.get("description");
+    assertTrue(desc.getBytes(StandardCharsets.UTF_8).length <= MAX_VALUE_BUDGET);
+    assertTrue(desc.startsWith("Expression : "));
+  }
+
+  private Map<String, Object> firstChild(Map<String, Object> doc) {
+    Map<String, Object> column = (Map<String, Object>) ((List<?>) doc.get("columns")).get(0);
+    return (Map<String, Object>) ((List<?>) column.get("children")).get(0);
+  }
 
   @Test
   void testParseHelpersAndRemoveFieldByPathSupportsNestedLists() {

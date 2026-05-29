@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +48,202 @@ public final class SearchIndexUtils {
       List.of("collateaiapplicationbot", "collateaiqualityagentapplicationbot");
 
   private SearchIndexUtils() {}
+
+  /**
+   * Lucene rejects any indexed term whose UTF-8 encoding exceeds 32766 bytes. Values inside a
+   * {@code flattened} / {@code flat_object} field (e.g. the recursive {@code columns.children}
+   * subtree) are indexed as single un-tokenized keyword terms, so one oversized leaf — such as a
+   * long PowerBI DAX expression stored in a column description — fails the whole document with an
+   * "immense term" error.
+   */
+  private static final int LUCENE_MAX_TERM_BYTES = 32766;
+
+  /**
+   * Headroom reserved below the Lucene limit. A {@code flat_object} also indexes a
+   * {@code _valueAndPath} term (the leaf path prefixed to the value), so the value budget is the
+   * limit minus this margin minus the path length; the margin covers delimiters and engine
+   * overhead beyond the path we compute.
+   */
+  private static final int TERM_SAFETY_MARGIN_BYTES = 512;
+
+  /**
+   * A Java {@code char} encodes to at most 3 UTF-8 bytes (supplementary code points use a surrogate
+   * pair — 2 chars — for 4 bytes, i.e. 2 bytes/char), so {@code length() * 3} is a safe upper bound
+   * on a string's UTF-8 size. Used as an allocation-free pre-check before encoding a value.
+   */
+  private static final int MAX_UTF8_BYTES_PER_CHAR = 3;
+
+  /**
+   * Caps oversize string values inside the {@code flat_object} fields of a search document so a
+   * single leaf cannot exceed Lucene's per-term byte limit and reject the entire document. Only the
+   * subtrees whose dot-path is in {@code flattenedFieldPaths} are trimmed (recursively) — that set
+   * is derived from the index mappings ({@code "type": "flattened"}), so it covers exactly the
+   * fields at risk and stays in sync with the mappings. {@code text}/{@code keyword} fields
+   * (including {@code object}-mapped {@code children}) are left as-is. Trimming is in place, on a
+   * character boundary; the full value is preserved on the source entity (database/API), so entity
+   * pages and APIs are unaffected.
+   *
+   * <p>{@code entityContext} is resolved lazily and only when a value is actually trimmed, so the
+   * common (no-trim) bulk-reindex path never builds the context string.
+   */
+  public static void capOversizeValues(
+      final Object node,
+      final Set<String> flattenedFieldPaths,
+      final Supplier<String> entityContext) {
+    if (flattenedFieldPaths == null || flattenedFieldPaths.isEmpty()) {
+      return;
+    }
+    try {
+      capOversizeValues(node, "", flattenedFieldPaths, entityContext);
+    } catch (RuntimeException e) {
+      // Best-effort safety net: a defect here must never drop an otherwise-valid document from
+      // search. Log and continue — if the document still holds an oversized leaf the engine will
+      // reject it as before, but capping must never itself be the cause of an indexing failure.
+      LOG.warn(
+          "Skipped oversize-value capping for [{}] due to: {}",
+          entityContext == null ? "unknown" : entityContext.get(),
+          e.toString());
+    }
+  }
+
+  private static void capOversizeValues(
+      final Object node,
+      final String path,
+      final Set<String> flattenedFieldPaths,
+      final Supplier<String> entityContext) {
+    if (node instanceof Map<?, ?> rawMap) {
+      @SuppressWarnings("unchecked")
+      Map<String, Object> map = (Map<String, Object>) rawMap;
+      for (Map.Entry<String, Object> entry : map.entrySet()) {
+        String childPath = path.isEmpty() ? entry.getKey() : path + "." + entry.getKey();
+        if (flattenedFieldPaths.contains(childPath)) {
+          trimAllStrings(
+              entry.getValue(),
+              new StringBuilder(childPath),
+              childPath.getBytes(StandardCharsets.UTF_8).length,
+              entityContext);
+        } else {
+          capOversizeValues(entry.getValue(), childPath, flattenedFieldPaths, entityContext);
+        }
+      }
+    } else if (node instanceof List<?> rawList) {
+      for (Object item : rawList) {
+        capOversizeValues(item, path, flattenedFieldPaths, entityContext);
+      }
+    }
+  }
+
+  private static void trimAllStrings(
+      final Object node,
+      final StringBuilder path,
+      final int pathBytes,
+      final Supplier<String> entityContext) {
+    if (node instanceof Map<?, ?> rawMap) {
+      trimMapStrings(rawMap, path, pathBytes, entityContext);
+    } else if (node instanceof List<?> rawList) {
+      trimListStrings(rawList, path, pathBytes, entityContext);
+    }
+  }
+
+  private static void trimMapStrings(
+      final Map<?, ?> rawMap,
+      final StringBuilder path,
+      final int pathBytes,
+      final Supplier<String> entityContext) {
+    @SuppressWarnings("unchecked")
+    Map<String, Object> map = (Map<String, Object>) rawMap;
+    for (Map.Entry<String, Object> entry : map.entrySet()) {
+      String key = entry.getKey();
+      int mark = path.length();
+      path.append('.').append(key);
+      int childBytes = pathBytes + 1 + key.getBytes(StandardCharsets.UTF_8).length;
+      Object value = entry.getValue();
+      Object trimmed = trimIfOversized(value, path, childBytes, entityContext);
+      if (trimmed != value) {
+        entry.setValue(trimmed);
+      }
+      trimAllStrings(value, path, childBytes, entityContext);
+      path.setLength(mark);
+    }
+  }
+
+  private static void trimListStrings(
+      final List<?> rawList,
+      final StringBuilder path,
+      final int pathBytes,
+      final Supplier<String> entityContext) {
+    @SuppressWarnings("unchecked")
+    List<Object> list = (List<Object>) rawList;
+    for (int index = 0; index < list.size(); index++) {
+      Object value = list.get(index);
+      Object trimmed = trimIfOversized(value, path, pathBytes, entityContext);
+      if (trimmed != value) {
+        list.set(index, trimmed);
+      }
+      trimAllStrings(value, path, pathBytes, entityContext);
+    }
+  }
+
+  /**
+   * Pre-checks by char count before encoding: a {@code String} is at most {@code 3} UTF-8 bytes per
+   * char, so a value short enough by {@code length()} cannot exceed the budget and is skipped
+   * without allocating a {@code byte[]}. Only candidates that might be oversize are encoded.
+   */
+  private static Object trimIfOversized(
+      final Object value,
+      final CharSequence fieldPath,
+      final int pathBytes,
+      final Supplier<String> entityContext) {
+    Object result = value;
+    if (value instanceof String text) {
+      int budget = valueByteBudget(pathBytes);
+      if ((long) text.length() * MAX_UTF8_BYTES_PER_CHAR > budget) {
+        result = encodeAndTrim(text, budget, fieldPath, entityContext);
+      }
+    }
+    return result;
+  }
+
+  private static Object encodeAndTrim(
+      final String text,
+      final int budget,
+      final CharSequence fieldPath,
+      final Supplier<String> entityContext) {
+    byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+    Object result = text;
+    if (bytes.length > budget) {
+      result = trimToByteLimit(bytes, budget);
+      LOG.warn(
+          "Trimmed oversize search value [entity={}, field={}] from {} to {} bytes to stay under the index term limit",
+          entityContext.get(),
+          fieldPath.toString(),
+          bytes.length,
+          budget);
+    }
+    return result;
+  }
+
+  /**
+   * Budget for a single value so that both the {@code _value} term and the path-prefixed
+   * {@code _valueAndPath} term stay under {@link #LUCENE_MAX_TERM_BYTES}, accounting for the leaf
+   * path (UTF-8 bytes) which grows with nesting depth.
+   */
+  private static int valueByteBudget(final int pathBytes) {
+    return Math.max(0, LUCENE_MAX_TERM_BYTES - TERM_SAFETY_MARGIN_BYTES - pathBytes);
+  }
+
+  /**
+   * Truncates UTF-8 {@code bytes} to at most {@code limit} bytes, backing off any trailing
+   * continuation byte ({@code 10xxxxxx}) so a multi-byte character is never split. The source string
+   * is always valid UTF-8, so the retained prefix re-decodes without loss or replacement characters.
+   */
+  private static String trimToByteLimit(final byte[] bytes, final int limit) {
+    int cut = Math.min(limit, bytes.length);
+    while (cut > 0 && cut < bytes.length && (bytes[cut] & 0xC0) == 0x80) {
+      cut--;
+    }
+    return new String(bytes, 0, cut, StandardCharsets.UTF_8);
+  }
 
   /**
    * Deduplicates identical SQL queries across lineage edges in-place.
