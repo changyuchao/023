@@ -178,7 +178,7 @@ apache-airflow-providers-sendgrid==4.2.1
 apache-airflow-providers-sftp==5.7.0
 apache-airflow-providers-singularity==3.9.2
 apache-airflow-providers-slack==9.6.2
-apache-airflow-providers-smtp==2.4.2
+apache-airflow-providers-smtp==3.0.0
 # apache-airflow-providers-snowflake removed: only referenced as a class-name string in integration tests
 # (test_airflow_api_connection.py) and sample-data fixtures. Not imported, not executed at runtime.
 apache-airflow-providers-sqlite==4.2.1
