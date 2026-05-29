@@ -64,6 +64,14 @@ jest.mock('../../../utils/EntityUtilClassBase', () => ({
   getEntityLink: jest.fn().mockReturnValue('Entity Link'),
 }));
 
+jest.mock('../../../utils/BlockEditorUtils', () => ({
+  getTextFromHtmlString: jest.fn((html: string) => html),
+}));
+
+jest.mock('../ProfilePicture/ProfilePicture', () =>
+  jest.fn().mockReturnValue(<div data-testid="profile-picture" />)
+);
+
 jest.mock('../../../utils/CustomProperty.utils', () => ({
   getCustomPropertyLuxonFormat: jest.fn().mockReturnValue('dd-MM-yyyy'),
 }));
