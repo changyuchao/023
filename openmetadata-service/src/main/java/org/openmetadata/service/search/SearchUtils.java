@@ -67,6 +67,46 @@ public final class SearchUtils {
     return Collections.emptyList();
   }
 
+  /**
+   * Time-windowed overload that filters edges by observed time window.
+   * An edge is included if its [createdAt, updatedAt] interval overlaps the
+   * requested [startTime, endTime] window. Legacy edges with no timestamps bypass the filter — see
+   * {@link #edgeMatchesWindow}.
+   *
+   * @param esDoc     Source map from an ES hit
+   * @param startTime Inclusive lower bound of the window in epoch millis, or null for -∞
+   * @param endTime   Inclusive upper bound of the window in epoch millis, or null for +∞
+   * @return Edges in the window (or all edges if both bounds are null)
+   */
+  public static List<EsLineageData> getUpstreamLineageListIfExist(
+      Map<String, Object> esDoc, Long startTime, Long endTime) {
+    List<EsLineageData> all = getUpstreamLineageListIfExist(esDoc);
+    List<EsLineageData> result = all;
+    if (startTime != null || endTime != null) {
+      result =
+          all.stream()
+              .filter(e -> edgeMatchesWindow(e, startTime, endTime))
+              .collect(Collectors.toList());
+    }
+    return result;
+  }
+
+  private static boolean edgeMatchesWindow(EsLineageData edge, Long startTime, Long endTime) {
+    boolean matches;
+    if (startTime == null && endTime == null) {
+      matches = true;
+    } else if (edge == null || (edge.getCreatedAt() == null && edge.getUpdatedAt() == null)) {
+      matches = true;
+    } else {
+      Long createdAt = edge.getCreatedAt();
+      Long updatedAt = edge.getUpdatedAt();
+      boolean startOk = endTime == null || createdAt == null || createdAt <= endTime;
+      boolean endOk = startTime == null || updatedAt == null || updatedAt >= startTime;
+      matches = startOk && endOk;
+    }
+    return matches;
+  }
+
   public static EsLineageData copyEsLineageData(EsLineageData data) {
     return new EsLineageData()
         .withDocId(data.getDocId())
